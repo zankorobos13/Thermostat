@@ -1,12 +1,97 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Thermostat</title><style>
 :root{color-scheme:dark;--bg:#10141b;--panel:#1a202a;--line:#303947;--muted:#a0adbf;--accent:#f4ae59}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#edf2f8;font:15px system-ui,sans-serif}main{max-width:1050px;margin:auto;padding:24px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:24px;margin:0}h2{font-size:16px;margin:0 0 16px}small,label,.muted{color:var(--muted)}.tag{border:1px solid var(--line);border-radius:20px;padding:7px 12px;color:#a8c9ef}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:20px 0}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px}.value{font-size:clamp(28px,5vw,46px);font-weight:650;font-variant-numeric:tabular-nums;margin:8px 0}.accent{color:var(--accent)}.layout{display:grid;grid-template-columns:1.6fr 1fr;gap:14px}.stack{display:grid;gap:14px;align-content:start}canvas{width:100%;height:220px;display:block}#powerChart{height:130px}button,input,select{font:inherit;border:1px solid var(--line);border-radius:8px;padding:11px;background:#111720;color:inherit;min-width:0}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}input,select{width:100%}label{display:block;margin:12px 0 6px}.primary{background:var(--accent);color:#17120c;font-weight:700;border:0}.stop{background:#a83d42;border:0}.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:16px}.coeff{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.bar{height:7px;background:#303947;border-radius:8px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent);width:0}.notice{font-size:13px;color:var(--muted);margin:12px 0 0;line-height:1.5}.fault{color:#ff8585}footer{margin-top:20px;color:var(--muted);font-size:12px} @media(max-width:720px){main{padding:14px}.layout{grid-template-columns:1fr}.grid{gap:7px}.grid .panel{padding:12px}.value{font-size:27px}.panel{padding:15px}}
-</style></head><body><main><header><div><h1>Thermostat</h1><small>ESP-12F · Контроль нагрева</small></div><span class="tag" id="connection">● Симуляция</span></header><section class="grid"><div class="panel"><small>Температура</small><div class="value accent" id="temp">25.0 °C</div><small>PT100 / MAX31865</small></div><div class="panel"><small>Уставка</small><div class="value" id="target">100 °C</div><small id="error">Ошибка: 75.0 °C</small></div><div class="panel"><small>Мощность</small><div class="value" id="power">0 %</div><div class="bar"><i id="bar"></i></div></div></section><div class="layout"><div class="stack"><section class="panel"><div class="row"><h2>Температура</h2><select id="window" aria-label="Интервал графика" style="width:auto"><option value="60">1 мин</option><option value="300" selected>5 мин</option><option value="900">15 мин</option></select></div><canvas id="temperatureChart" aria-label="График температуры"></canvas><small><span class="accent">● Измерение</span> &nbsp; ● Уставка</small></section><section class="panel"><h2>Мощность нагревателя, %</h2><canvas id="powerChart" aria-label="График мощности"></canvas></section></div><div class="stack"><section class="panel"><div class="row"><h2>Управление</h2><strong id="state">Остановлен</strong></div><form id="settings"><label for="mode">Режим</label><select id="mode"><option value="pid">ПИД-регулирование</option><option value="manual">Ручная мощность</option></select><div id="pidFields"><label for="setpoint">Уставка, °C</label><input id="setpoint" type="number" min="25" max="150" step="0.1" value="100" required><div class="coeff"><div><label for="kp">Kp</label><input id="kp" type="number" min="0" max="100" step="any" value="3" required></div><div><label for="ki">Ki</label><input id="ki" type="number" min="0" max="10" step="any" value="0.06" required></div><div><label for="kd">Kd</label><input id="kd" type="number" min="0" max="1000" step="any" value="10" required></div></div></div><div id="manualFields" hidden><label for="manual">Мощность, %</label><input id="manual" type="number" min="0" max="100" value="40" required></div><button style="width:100%;margin-top:16px" type="submit">Применить настройки</button></form><div class="actions"><button class="primary" id="start">Запустить</button><button class="stop" id="stop">Стоп</button></div><p class="notice" id="message" role="status">Нагрев отключён.</p></section><section class="panel"><h2>Диагностика</h2><div class="row"><small>Датчик</small><strong id="sensor">Исправен</strong></div><div class="row" style="margin-top:12px"><small>Авария</small><strong id="fault">Нет</strong></div><button id="reset" style="width:100%;margin-top:16px" disabled>Сброс аварии</button><p class="notice">Демонстрационная модель. Не управляет физическим нагревателем.</p></section></div></div><footer>Thermostat · Prototype 0.1 · Локальный интерфейс</footer></main><script>
-'use strict';const $=id=>document.getElementById(id);let cfg={mode:'pid',setpoint:100,kp:3,ki:.06,kd:10,manual:40};let s={temperature:25,power:0,running:false,fault:null,sensorOk:true};let integral=0,previous=25,history=[],last=performance.now(),elapsed=0;const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-// Transport boundary: replace these methods with HTTP requests when firmware is ready.
-const api={async status(){return {...s,config:{...cfg}}},async config(c){if(s.running&&c.mode!==cfg.mode)throw Error('Остановите нагрев перед сменой режима');cfg={...c};integral=0;previous=s.temperature},async start(){if(s.fault||!s.sensorOk)throw Error('Запуск запрещён');s.running=true;integral=0;previous=s.temperature},async stop(){s.running=false;s.power=0;integral=0},async reset(){if(s.temperature>=150||!s.sensorOk)throw Error('Причина аварии не устранена');s.fault=null}};
-function simulate(dt){let e=cfg.setpoint-s.temperature;if(s.running&&!s.fault){if(cfg.mode==='manual')s.power=cfg.manual;else{let p=cfg.kp*e,d=-cfg.kd*(s.temperature-previous)/dt,i=integral+cfg.ki*e*dt,raw=p+i+d;if((raw>=0&&raw<=100)||(raw>100&&e<0)||(raw<0&&e>0))integral=i;s.power=clamp(p+integral+d,0,100)}}else s.power=0;previous=s.temperature;s.temperature+=(25+150*s.power/100-s.temperature)*(1-Math.exp(-dt/60));if(s.temperature>=160){s.fault='Перегрев';s.running=false;s.power=0}}
-function draw(id,keys,min,max){const c=$(id),r=c.getBoundingClientRect(),dpr=devicePixelRatio||1,w=r.width,h=r.height;if(!w||!h)return;c.width=w*dpr;c.height=h*dpr;const x=c.getContext('2d');x.scale(dpr,dpr);const l=43,t=10,b=h-25,right=w-10,span=Number($('window').value),end=Math.max(span,elapsed),begin=end-span;const X=v=>l+(v-begin)/span*(right-l),Y=v=>b-(v-min)/(max-min)*(b-t);x.font='11px system-ui';x.fillStyle='#a0adbf';x.strokeStyle='#303947';for(let i=0;i<=4;i++){let v=min+(max-min)*i/4,y=Y(v);x.beginPath();x.moveTo(l,y);x.lineTo(right,y);x.stroke();x.fillText(v.toFixed(0),3,y+4)}for(let i=0;i<=4;i++){let v=begin+span*i/4;x.fillText(Math.round(v)+'с',Math.min(X(v),right-25),h-5)}x.save();x.beginPath();x.rect(l,t,right-l,b-t);x.clip();for(const [key,color,dash] of keys){x.strokeStyle=color;x.lineWidth=2;x.setLineDash(dash);x.beginPath();let first=true;for(const p of history){if(p.t<begin-2)continue;if(first){x.moveTo(X(p.t),Y(p[key]));first=false}else x.lineTo(X(p.t),Y(p[key]))}x.stroke()}x.restore()}
-function charts(){let visible=history.filter(p=>p.t>=elapsed-Number($('window').value));let max=Math.max(50,cfg.setpoint,...visible.map(p=>Math.max(p.temperature,p.target)));draw('temperatureChart',[['target','#a0adbf',[5,4]],['temperature','#f4ae59',[]]],0,Math.ceil((max+5)/20)*20);draw('powerChart',[['power','#72a8e8',[]]],0,100)}
-async function render(){let v=await api.status();$('temp').textContent=v.temperature.toFixed(1)+' °C';$('target').textContent=v.config.setpoint+' °C';$('error').textContent='Ошибка: '+(v.config.setpoint-v.temperature).toFixed(1)+' °C';$('power').textContent=v.power.toFixed(0)+' %';$('bar').style.width=v.power+'%';$('state').textContent=v.fault?'Авария':v.running?'Нагрев':'Остановлен';$('state').className=v.fault?'fault':v.running?'accent':'';$('fault').textContent=v.fault||'Нет';$('sensor').textContent=v.sensorOk?'Исправен':'Ошибка';$('start').disabled=v.running||!!v.fault||!v.sensorOk;$('stop').disabled=!v.running;$('reset').disabled=!v.fault;charts()}
-function fields(){let manual=$('mode').value==='manual';$('manualFields').hidden=!manual;$('pidFields').hidden=manual;for(const id of ['setpoint','kp','ki','kd'])$(id).disabled=manual;$('manual').disabled=!manual}$('mode').onchange=fields;fields();async function action(fn,msg){try{await fn();$('message').textContent=msg;await render()}catch(e){$('message').textContent=e.message}}$('settings').onsubmit=e=>{e.preventDefault();let c={...cfg,mode:$('mode').value};for(const id of c.mode==='pid'?['setpoint','kp','ki','kd']:['manual'])c[id]=$(id).valueAsNumber;action(()=>api.config(c),'Настройки применены')};$('start').onclick=()=>action(()=>api.start(),'Нагрев запущен');$('stop').onclick=()=>action(()=>api.stop(),'Нагрев остановлен');$('reset').onclick=()=>action(()=>api.reset(),'Авария сброшена');$('window').onchange=charts;window.addEventListener('resize',charts);history.push({t:0,temperature:25,target:100,power:0});render();setInterval(()=>{let now=performance.now(),dt=clamp((now-last)/1000,.01,2);last=now;elapsed+=dt;simulate(dt);history.push({t:elapsed,temperature:s.temperature,target:cfg.setpoint,power:s.power});while(history.length>1900)history.shift();render()},500);
+@media(max-width:420px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.grid .panel:last-child{grid-column:1/-1}.value{font-size:26px}}.layout,.stack,.panel{min-width:0}button,input,select{min-height:44px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
+</style></head><body><main><header><div><h1>Thermostat</h1><small>ESP-12F · Контроль нагрева</small></div><span class="tag" id="connection">● Подключение…</span></header><section class="grid"><div class="panel"><small>Температура</small><div class="value accent" id="temp">—</div><small>PT100 / MAX31865</small></div><div class="panel"><small>Уставка</small><div class="value" id="target">—</div><small id="error">Ошибка: —</small></div><div class="panel"><small>Мощность</small><div class="value" id="power">—</div><div class="bar"><i id="bar"></i></div></div></section><div class="layout"><div class="stack"><section class="panel"><div class="row"><h2>Температура</h2><select id="window" aria-label="Интервал графика" style="width:auto"><option value="60">1 мин</option><option value="300" selected>5 мин</option><option value="900">15 мин</option></select></div><canvas id="temperatureChart" aria-label="График температуры"></canvas><small><span class="accent">● Измерение</span> &nbsp; ● Уставка</small></section><section class="panel"><h2>Мощность нагревателя, %</h2><canvas id="powerChart" aria-label="График мощности"></canvas></section></div><div class="stack"><section class="panel"><div class="row"><h2>Управление</h2><strong id="state">Нет данных</strong></div><form id="settings"><label for="mode">Режим</label><select id="mode"><option value="pid">ПИД-регулирование</option><option value="manual">Ручная мощность</option></select><div id="pidFields"><label for="setpoint">Уставка, °C</label><input id="setpoint" type="number" min="25" max="150" step="0.1" value="40" required><div class="coeff"><div><label for="kp">Kp</label><input id="kp" type="number" min="0" max="100" step="any" value="3" required></div><div><label for="ki">Ki</label><input id="ki" type="number" min="0" max="10" step="any" value="0.06" required></div><div><label for="kd">Kd</label><input id="kd" type="number" min="0" max="1000" step="any" value="10" required></div></div></div><div id="manualFields" hidden><label for="manual">Мощность, %</label><input id="manual" type="number" min="0" max="100" value="0" required></div><button id="apply" style="width:100%;margin-top:16px" type="submit" disabled>Применить настройки</button></form><div class="actions"><button class="primary" id="start" disabled>Запустить</button><button class="stop" id="stop" disabled>Стоп</button></div><p class="notice" id="message" role="status">Ожидание данных ESP.</p></section><section class="panel"><h2>Диагностика</h2><div class="row"><small>Датчик</small><strong id="sensor">—</strong></div><div class="row" style="margin-top:12px"><small>Авария</small><strong id="fault">—</strong></div><button id="reset" style="width:100%;margin-top:16px" disabled>Сброс аварии</button><p class="notice">Потеря Wi-Fi не отключает автономное регулирование.</p></section></div></div><footer>Thermostat · Firmware 0.2 · Локальный интерфейс</footer></main><script>
+'use strict';
+const $=id=>document.getElementById(id);
+const ids=['mode','setpoint','kp','ki','kd','manual'];
+let cfg=null, current=null, online=false, dirty=false, busy=false, polling=null;
+let history=[], started=performance.now();
+const elapsed=()=> (performance.now()-started)/1000;
+const api={
+  async request(path, data){
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),3000);
+    try{
+      const opts={cache:'no-store',signal:controller.signal};
+      if(data!==undefined){opts.method='POST';opts.headers={'X-Thermostat':'1'};opts.body=new URLSearchParams(data);}
+      const res=await fetch(path,opts);
+      let json;try{json=await res.json()}catch(e){throw Error('Некорректный ответ ESP')}
+      if(!res.ok){const e=Error(json.error||('HTTP '+res.status));e.rejected=true;throw e;}
+      return json;
+    }finally{clearTimeout(timeout)}
+  },
+  status(){return this.request('/api/status')},
+  config(c){return this.request('/api/config',c)},
+  start(){return this.request('/api/start',{})},
+  stop(){return this.request('/api/stop',{})},
+  reset(){return this.request('/api/reset-fault',{})}
+};
+function fields(){
+  const manual=$('mode').value==='manual';
+  $('manualFields').hidden=!manual;$('pidFields').hidden=manual;
+  for(const id of ['setpoint','kp','ki','kd'])$(id).disabled=manual||!online||busy;
+  $('manual').disabled=!manual||!online||busy;
+  $('mode').disabled=!online||busy;
+}
+function controls(){
+  fields();const v=current;
+  $('apply').disabled=!online||busy||!dirty;
+  $('start').disabled=!online||busy||dirty||!v||v.running||!!v.fault||!v.sensorOk;
+  $('stop').disabled=!online||busy||!v||!v.running;
+  $('reset').disabled=!online||busy||!v||!v.fault||!v.sensorOk;
+}
+function syncConfig(c){cfg={...c};for(const id of ids)$(id).value=c[id];dirty=false;fields()}
+function accept(v, record=false){
+  if(!v||!v.config||typeof v.running!=='boolean'||typeof v.sensorOk!=='boolean'||!Number.isFinite(v.power))throw Error('Некорректная телеметрия');
+  online=true;current=v;if(!dirty)syncConfig(v.config);else cfg={...v.config};
+  $('connection').textContent='● ESP подключён';$('connection').classList.remove('fault');
+  const valid=v.sensorOk&&Number.isFinite(v.temperature);
+  $('temp').textContent=valid?v.temperature.toFixed(1)+' °C':'—';
+  $('target').textContent=v.config.mode==='pid'?v.config.setpoint+' °C':'Ручной';
+  $('error').textContent=valid&&v.config.mode==='pid'?'Ошибка: '+(v.config.setpoint-v.temperature).toFixed(1)+' °C':'Ошибка: —';
+  $('power').textContent=v.power.toFixed(1)+' %';$('bar').style.width=v.power+'%';
+  $('state').textContent=v.fault?'Авария':v.running?'Нагрев':'Остановлен';
+  $('state').className=v.fault?'fault':v.running?'accent':'';
+  $('fault').textContent=v.fault||'Нет';$('sensor').textContent=valid?'Исправен':'Ошибка'+(v.sensorFault?' (0x'+v.sensorFault.toString(16).toUpperCase()+')':'');
+  if(record){history.push({t:elapsed(),temperature:valid?v.temperature:null,target:v.config.mode==='pid'?v.config.setpoint:null,power:v.power});trim()}
+  controls();charts();
+}
+function trim(){const t=elapsed();while(history.length&&history[0].t<t-905)history.shift();while(history.length>1900)history.shift()}
+function offline(){online=false;current=null;$('connection').textContent='● Нет связи';$('connection').classList.add('fault');for(const id of ['temp','target','power','sensor','fault'])$(id).textContent='—';$('error').textContent='Ошибка: —';$('state').textContent='Состояние неизвестно';$('state').className='fault';$('bar').style.width='0';history.push({t:elapsed(),temperature:null,target:null,power:null});trim();controls();charts()}
+function draw(id,keys,min,max){
+  const c=$(id),r=c.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2),w=r.width,h=r.height;
+  if(w<80||h<50)return;c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);
+  const x=c.getContext('2d');x.scale(dpr,dpr);
+  const l=43,t=10,b=h-25,right=w-10,span=Number($('window').value),end=Math.max(span,elapsed()),begin=end-span;
+  const X=v=>l+(v-begin)/span*(right-l),Y=v=>b-(v-min)/(max-min)*(b-t);
+  x.font='11px system-ui';x.fillStyle='#a0adbf';x.strokeStyle='#303947';
+  for(let i=0;i<=4;i++){let v=min+(max-min)*i/4,y=Y(v);x.beginPath();x.moveTo(l,y);x.lineTo(right,y);x.stroke();x.fillText(v.toFixed(0),3,y+4)}
+  for(let i=0;i<=4;i++){let v=begin+span*i/4;x.fillText(Math.round(v)+'с',Math.min(X(v),right-25),h-5)}
+  x.save();x.beginPath();x.rect(l,t,right-l,b-t);x.clip();
+  for(const [key,color,dash] of keys){x.strokeStyle=color;x.lineWidth=2;x.setLineDash(dash);x.beginPath();let prev=null;
+    for(const p of history){if(p.t<begin-5)continue;if(!Number.isFinite(p[key])){prev=null;continue}if(prev===null||p.t-prev>4)x.moveTo(X(p.t),Y(p[key]));else x.lineTo(X(p.t),Y(p[key]));prev=p.t}x.stroke()}
+  x.restore();
+}
+function charts(){let min=0,max=50;for(const p of history){if(p.t<elapsed()-Number($('window').value))continue;for(const v of [p.temperature,p.target])if(Number.isFinite(v)){min=Math.min(min,v);max=Math.max(max,v)}}draw('temperatureChart',[['target','#a0adbf',[5,4]],['temperature','#f4ae59',[]]],Math.floor(min/10)*10,Math.ceil((max+5)/20)*20);draw('powerChart',[['power','#72a8e8',[]]],0,100)}
+async function poll(){if(busy||polling)return;polling=(async()=>{try{accept(await api.status(),true)}catch(e){offline()}})();try{await polling}finally{polling=null}}
+async function action(fn,msg,applied=false){
+  if(busy||!online)return;busy=true;controls();
+  try{if(polling)await polling;const result=await fn();if(applied)dirty=false;accept(result,true);$('message').textContent=msg;}
+  catch(e){if(!e.rejected){offline();$('message').textContent='Ответ не получен. Команда могла быть выполнена; проверьте состояние после восстановления связи.'}else $('message').textContent=e.message;}
+  finally{busy=false;controls()}
+}
+for(const id of ids)$(id).addEventListener('input',()=>{dirty=true;controls()});
+$('mode').addEventListener('change',()=>{dirty=true;controls()});
+$('settings').onsubmit=e=>{
+  e.preventDefault();if(!cfg)return;let c={...cfg,mode:$('mode').value};
+  for(const id of c.mode==='pid'?['setpoint','kp','ki','kd']:['manual'])c[id]=$(id).valueAsNumber;
+  if(Object.keys(c).some(k=>k!=='mode'&&!Number.isFinite(c[k])))return;
+  action(()=>api.config(c),'Настройки применены',true);
+};
+$('start').onclick=()=>action(()=>api.start(),'Нагрев запущен');
+$('stop').onclick=()=>action(()=>api.stop(),'Нагрев остановлен');
+$('reset').onclick=()=>action(()=>api.reset(),'Авария сброшена');
+$('window').onchange=charts;window.addEventListener('resize',charts);
+controls();poll();setInterval(poll,500);
 </script></body></html>

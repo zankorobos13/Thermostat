@@ -1,39 +1,118 @@
-#include <Adafruit_MAX31865.h>
+#include "TemperatureSensor.h"
+#include "PID.h"
 #include "PWM.h"
+#include "WebServer.h"
 
-// Используем D2 (GPIO4) для CS — он не конфликтует с кнопкой прошивки
-Adafruit_MAX31865 thermo = Adafruit_MAX31865(4);
+// Prototype limits only. Set them for the actual heater and installation.
+constexpr uint8_t SENSOR_CS = 4, HEATER_PIN = 5;
+constexpr uint32_t PID_INTERVAL = 500, MAX_CONTROL_GAP = 1500;
+constexpr float MAX_TEMP = 160.0f, RESET_TEMP = 150.0f;
+constexpr char AP_NAME[] = "Thermostat";
+constexpr char AP_PASSWORD[] = "ChangeMe-8266"; // Change before use.
 
-#define RREF      430.0   // Опорный резистор на модуле (430 Ом для PT100)
-#define RNOMINAL  100.0   // Номинал PT100 при 0°C
+TemperatureSensor sensor(SENSOR_CS, 100.0f, 430.0f, 250);
+PID pid;
+PWM pwm(HEATER_PIN, true);
+ThermostatConfig config;
+ThermostatStatus status;
+uint32_t lastPID = 0, lastLoop = 0;
+bool controlStarted = false, webReady = false;
 
-PWM pwm(100, 5);
-
-void setup() {
-  Serial.begin(74880);
-  
-  // Попробуйте добавить задержку перед инициализацией
-  delay(100); 
-  thermo.begin(MAX31865_2WIRE);
-  // Некоторые клоны требуют явного включения Bias и паузы
-  thermo.enableBias(true);
-  delay(10);
+void stopHeat() {
+    pwm.off();
+    status.power = 0;
+    status.running = false;
+    pid.reset();
+    controlStarted = false;
 }
+void trip(const char* reason) {
+    stopHeat();
+    if (!status.fault) status.fault = reason;
+}
+void checkSafety(uint32_t now) {
+    status.sensorOk = sensor.healthy(now);
+    status.temperature = status.sensorOk ? sensor.temperature() : NAN;
+    status.sensorFault = sensor.faultCode();
+    if (!status.sensorOk) trip("Ошибка датчика или устаревшие данные");
+    else if (status.temperature >= MAX_TEMP) trip("Перегрев");
+}
+void checkGap(uint32_t now) {
+    if (status.running && uint32_t(now - lastLoop) > MAX_CONTROL_GAP) trip("Задержка цикла управления");
+}
+ThermostatStatus getStatus() {
+    checkGap(millis());
+    checkSafety(millis());
+    return status;
+}
+const char* applyConfig(const ThermostatConfig& next) {
+    checkGap(millis()); checkSafety(millis());
+    if (status.running && config.manualMode != next.manualMode) return "Остановите нагрев перед сменой режима";
+    const bool gainsChanged = config.kp != next.kp || config.ki != next.ki || config.kd != next.kd;
+    const bool modeChanged = config.manualMode != next.manualMode;
+    config = next;
+    pid.configure(config.kp, config.ki, config.kd);
+    if (gainsChanged || modeChanged) {
+        pid.reset(); controlStarted = false;
+        pwm.off(); status.power = 0;
+    }
+    // A lower setpoint removes power immediately if already above it.
+    if (status.running && !config.manualMode && status.temperature >= config.setpoint) {
+        pwm.off(); status.power = 0;
+    }
+    if (status.running && config.manualMode) {
+        pwm.setPower(config.manual); status.power = pwm.power();
+    }
+    return nullptr;
+}
+const char* handleCommand(ThermostatCommand cmd) {
+    if (cmd == ThermostatCommand::Stop) { stopHeat(); return nullptr; }
+    checkGap(millis()); checkSafety(millis());
+    if (cmd == ThermostatCommand::ResetFault) {
+        if (!webReady || !status.sensorOk || status.temperature >= RESET_TEMP) return "Причина аварии не устранена";
+        stopHeat(); status.fault = nullptr; return nullptr;
+    }
+    if (!webReady || status.fault || !status.sensorOk || status.temperature >= MAX_TEMP) return "Запуск запрещён";
+    if (!status.running) { pid.reset(); controlStarted = false; status.running = true; }
+    return nullptr;
+}
+WebServer web(config, getStatus, applyConfig, handleCommand);
 
+void updateControl() {
+    uint32_t now = millis();
+    checkGap(now);
+    // Check stale data before a new sample can hide the interruption.
+    checkSafety(now);
+    sensor.update(now);
+    now = millis();
+    checkGap(now); checkSafety(now);
+    if (status.running && !status.fault) {
+        if (config.manualMode) pwm.setPower(config.manual);
+        else if (!controlStarted || uint32_t(now - lastPID) >= PID_INTERVAL) {
+            float dt = controlStarted ? uint32_t(now - lastPID) * 0.001f : PID_INTERVAL * 0.001f;
+            if (dt > MAX_CONTROL_GAP * 0.001f) trip("Задержка ПИД-регулятора");
+            else {
+                pwm.setPower(pid.update(config.setpoint, status.temperature, dt));
+                lastPID = now; controlStarted = true;
+            }
+        }
+        status.power = pwm.power();
+    } else { pwm.off(); status.power = 0; }
+    lastLoop = now;
+}
+void setup() {
+    pwm.begin(100); // Active LOW; verify switch compatibility before connecting load.
+    Serial.begin(74880);
+    pid.configure(config.kp, config.ki, config.kd);
+    if (sensor.begin()) sensor.update(millis());
+    checkSafety(millis());
+    webReady = web.begin(AP_NAME, AP_PASSWORD);
+    if (!webReady) trip("Ошибка точки доступа или LittleFS");
+    else { Serial.print("Web: http://"); Serial.println(WiFi.softAPIP()); }
+    lastLoop = millis();
+}
 void loop() {
-  // thermo.clearFault();
-  // float temp = thermo.temperature(RNOMINAL, RREF);
-  // Serial.print("Температура: "); 
-  // Serial.println(temp);
-  
-  // uint8_t fault = thermo.readFault();
-  // if (fault) {
-  //   Serial.print("Ошибка 0x"); Serial.println(fault, HEX);
-  //   thermo.clearFault();
-  // }
-  // delay(1000);
-
-
-  pwm.Handle(millis()/500);
-  
+    updateControl();
+    web.update();
+    updateControl();
+    yield();
 }

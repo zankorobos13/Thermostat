@@ -1,56 +1,39 @@
-#ifndef PWM_H
-#define PWM_H
+#pragma once
+#include <Arduino.h>
+#include <math.h>
 
+// ESP8266 timer-driven software PWM. For compatible DC electronic switches only.
 class PWM {
-private:
-    uint32_t period_us;        
-    uint8_t  pin;
-    uint32_t prev_us;          
-    uint32_t high_us;          
-    bool high_phase;
-
 public:
-    PWM(uint32_t period_ms, uint8_t pin) {
-        this->period_us = period_ms * 1000UL;
-        this->pin = pin;
-        this->prev_us = micros();
-        this->high_us = 0;
-        this->high_phase = false;
-        pinMode(pin, OUTPUT);
-        digitalWrite(pin, LOW);
+    explicit PWM(uint8_t pin, bool activeLow = true) : pin_(pin), activeLow_(activeLow) {}
+    void begin(uint32_t frequencyHz = 100) {
+        digitalWrite(pin_, activeLow_ ? HIGH : LOW);
+        pinMode(pin_, OUTPUT);
+        analogWriteRange(1000);
+        analogWriteFreq(frequencyHz);
+        off();
     }
-
-    void Handle(int duty_cycle) {
-        if (duty_cycle <= 0) {
-            digitalWrite(pin, HIGH);
-            high_phase = false;
-            return;
-        }
-        if (duty_cycle >= 100) {
-            digitalWrite(pin, LOW);
-            high_phase = false;
-            return;
-        }
-
-        uint32_t new_high_us = (period_us / 100UL) * duty_cycle
-                             + ((period_us % 100UL) * duty_cycle) / 100UL;
-
-        uint32_t now = micros();
-
-        if (!high_phase) {
-            if ((uint32_t)(now - prev_us) >= period_us) {
-                prev_us += period_us;     
-                high_us = new_high_us;
-                digitalWrite(pin, LOW);
-                high_phase = true;
-            }
+    void setPower(float percent) {
+        if (!isfinite(percent)) percent = 0;
+        if (percent < 0) percent = 0;
+        if (percent > 100) percent = 100;
+        const int steps = int(percent * 10.0f + 0.5f);
+        if (steps == last_) return;
+        if (steps == 0 || steps == 1000) {
+            // digitalWrite stops the ESP8266 waveform on this pin.
+            digitalWrite(pin_, (steps == 0) == activeLow_ ? HIGH : LOW);
         } else {
-            if ((uint32_t)(now - prev_us) >= high_us) {
-                digitalWrite(pin, HIGH);
-                high_phase = false;
-            }
+            analogWrite(pin_, activeLow_ ? 1000 - steps : steps);
         }
+        last_ = steps;
     }
+    void off() {
+        digitalWrite(pin_, activeLow_ ? HIGH : LOW);
+        last_ = 0;
+    }
+    float power() const { return last_ < 0 ? 0.0f : last_ / 10.0f; }
+private:
+    uint8_t pin_;
+    bool activeLow_;
+    int last_ = -1;
 };
-
-#endif
