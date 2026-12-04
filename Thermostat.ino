@@ -12,7 +12,7 @@ constexpr char AP_PASSWORD[] = "ChangeMe-8266"; // Change before use.
 
 TemperatureSensor sensor(SENSOR_CS, 100.0f, 430.0f, 250);
 PID pid;
-PWM pwm(HEATER_PIN, true);
+PWM pwm(HEATER_PIN, false);
 ThermostatConfig config;
 ThermostatStatus status;
 uint32_t lastPID = 0, lastLoop = 0;
