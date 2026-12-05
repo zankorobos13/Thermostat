@@ -1,5 +1,6 @@
 #include "TemperatureSensor.h"
 #include "PID.h"
+#include "AutoTune.h"
 #include "PWM.h"
 #include "WebServer.h"
 
@@ -12,6 +13,7 @@ constexpr char AP_PASSWORD[] = "ChangeMe-8266"; // Change before use.
 
 TemperatureSensor sensor(SENSOR_CS, 100.0f, 430.0f, 250);
 PID pid;
+AutoTune tuner;
 PWM pwm(HEATER_PIN, false);
 ThermostatConfig config;
 ThermostatStatus status;
@@ -19,6 +21,7 @@ uint32_t lastPID = 0, lastLoop = 0;
 bool controlStarted = false, webReady = false;
 
 void stopHeat() {
+    tuner.cancel("Калибровка остановлена");
     pwm.off();
     status.power = 0;
     status.running = false;
@@ -42,10 +45,12 @@ void checkGap(uint32_t now) {
 ThermostatStatus getStatus() {
     checkGap(millis());
     checkSafety(millis());
+    status.tuning = tuner.active(); status.tuneMessage = tuner.message;
     return status;
 }
 const char* applyConfig(const ThermostatConfig& next) {
     checkGap(millis()); checkSafety(millis());
+    if (tuner.active()) return "Калибровка выполняется";
     if (status.running && config.manualMode != next.manualMode) return "Остановите нагрев перед сменой режима";
     const bool gainsChanged = config.kp != next.kp || config.ki != next.ki || config.kd != next.kd;
     const bool modeChanged = config.manualMode != next.manualMode;
@@ -64,7 +69,7 @@ const char* applyConfig(const ThermostatConfig& next) {
     }
     return nullptr;
 }
-const char* handleCommand(ThermostatCommand cmd) {
+const char* handleCommand(ThermostatCommand cmd, float testPower) {
     if (cmd == ThermostatCommand::Stop) { stopHeat(); return nullptr; }
     checkGap(millis()); checkSafety(millis());
     if (cmd == ThermostatCommand::ResetFault) {
@@ -72,6 +77,12 @@ const char* handleCommand(ThermostatCommand cmd) {
         stopHeat(); status.fault = nullptr; return nullptr;
     }
     if (!webReady || status.fault || !status.sensorOk || status.temperature >= MAX_TEMP) return "Запуск запрещён";
+    if (tuner.active()) return "Калибровка выполняется";
+    if (cmd == ThermostatCommand::AutoTune) {
+        if (status.running || config.manualMode) return "Остановите нагрев и выберите PID";
+        if (!tuner.start(millis(), status.temperature, config.setpoint - 5, testPower)) return "Недостаточный температурный запас для теста";
+        status.running = true; return nullptr;
+    }
     if (!status.running) { pid.reset(); controlStarted = false; status.running = true; }
     return nullptr;
 }
@@ -86,7 +97,16 @@ void updateControl() {
     now = millis();
     checkGap(now); checkSafety(now);
     if (status.running && !status.fault) {
-        if (config.manualMode) pwm.setPower(config.manual);
+        if (tuner.active()) {
+            pwm.setPower(tuner.update(now, status.temperature));
+            if (!tuner.active()) {
+                if (tuner.phase == AutoTune::Done) {
+                    config.kp=tuner.kp; config.ki=tuner.ki; config.kd=tuner.kd;
+                    pid.configure(config.kp, config.ki, config.kd);
+                }
+                stopHeat();
+            }
+        } else if (config.manualMode) pwm.setPower(config.manual);
         else if (!controlStarted || uint32_t(now - lastPID) >= PID_INTERVAL) {
             float dt = controlStarted ? uint32_t(now - lastPID) * 0.001f : PID_INTERVAL * 0.001f;
             if (dt > MAX_CONTROL_GAP * 0.001f) trip("Задержка ПИД-регулятора");
@@ -100,7 +120,7 @@ void updateControl() {
     lastLoop = now;
 }
 void setup() {
-    pwm.begin(100); // Active LOW; verify switch compatibility before connecting load.
+    pwm.begin(100); // Active HIGH; verify switch compatibility before connecting load.
     Serial.begin(74880);
     pid.configure(config.kp, config.ki, config.kd);
     if (sensor.begin()) sensor.update(millis());

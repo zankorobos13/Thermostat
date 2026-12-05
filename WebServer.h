@@ -17,15 +17,17 @@ struct ThermostatStatus {
     bool running = false, sensorOk = false;
     const char* fault = nullptr;  // Static string, owned by controller.
     uint8_t sensorFault = 0;
+    bool tuning = false;
+    const char* tuneMessage = "Не запущена";
 };
 
-enum class ThermostatCommand { Start, Stop, ResetFault };
+enum class ThermostatCommand { Start, Stop, ResetFault, AutoTune };
 
 class WebServer {
 public:
     using StatusFn = ThermostatStatus (*)();
     using ConfigFn = const char* (*)(const ThermostatConfig&);
-    using CommandFn = const char* (*)(ThermostatCommand);
+    using CommandFn = const char* (*)(ThermostatCommand, float);
     WebServer(const ThermostatConfig& config, StatusFn status,
               ConfigFn apply, CommandFn command)
         : server_(80), config_(config), status_(status), apply_(apply), command_(command) {}
@@ -44,6 +46,13 @@ public:
         server_.on("/api/start", HTTP_POST, [this]() { command(ThermostatCommand::Start); });
         server_.on("/api/stop", HTTP_POST, [this]() { command(ThermostatCommand::Stop); });
         server_.on("/api/reset-fault", HTTP_POST, [this]() { command(ThermostatCommand::ResetFault); });
+        server_.on("/api/autotune", HTTP_POST, [this]() {
+            if (!authorizedPost()) return;
+            float power;
+            if (!parse("power", 1, 30, power)) { error(400, "Мощность теста 1–30% "); return; }
+            if (const char* reason = command_(ThermostatCommand::AutoTune, power)) { error(409, reason); return; }
+            sendStatus();
+        });
         server_.onNotFound([this]() { error(404, "Маршрут не найден"); });
         server_.begin();
         ready_ = true;
@@ -103,6 +112,8 @@ private:
         j += F(",\"sensorFault\":"); j += String(s.sensorFault);
         j += F(",\"fault\":");
         if (s.fault) { j += '"'; j += s.fault; j += '"'; } else j += F("null");
+        j += F(",\"tuning\":"); j += s.tuning ? "true" : "false";
+        j += F(",\"tuneMessage\":\""); j += s.tuneMessage; j += '"';
         j += F(",\"config\":"); j += configJson(); j += '}';
         sendJson(200, j);
     }
@@ -131,7 +142,7 @@ private:
     }
     void command(ThermostatCommand cmd) {
         if (!authorizedPost()) return;
-        if (const char* reason = command_(cmd)) { error(409, reason); return; }
+        if (const char* reason = command_(cmd, 0)) { error(409, reason); return; }
         sendStatus();
     }
 };
