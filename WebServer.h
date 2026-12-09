@@ -10,6 +10,7 @@
 // Shared API types. All temperatures and gains use decimal numbers.
 struct ThermostatConfig {
     bool manualMode = false;
+    uint8_t wires = 2;
     float setpoint = 40.0f, kp = 3.0f, ki = 0.06f, kd = 10.0f, manual = 0.0f;
 };
 struct ThermostatStatus {
@@ -33,7 +34,7 @@ public:
         : server_(80), config_(config), status_(status), apply_(apply), command_(command) {}
 
     bool begin(const char* ssid, const char* password) {
-        if (!LittleFS.begin() || !LittleFS.exists("/index.html")) return false;
+        if (!LittleFS.exists("/index.html")) return false;
         WiFi.persistent(false);
         WiFi.mode(WIFI_AP);
         if (!WiFi.softAP(ssid, password)) return false;
@@ -99,6 +100,7 @@ private:
         j += F(",\"kp\":"); j += number(config_.kp);
         j += F(",\"ki\":"); j += number(config_.ki);
         j += F(",\"kd\":"); j += number(config_.kd);
+        j += F(",\"wires\":"); j += String(config_.wires);
         j += F(",\"manual\":"); j += number(config_.manual); j += '}';
         return j;
     }
@@ -132,6 +134,9 @@ private:
         String mode = server_.arg("mode");
         if (mode != "pid" && mode != "manual") { error(400, "Некорректный режим"); return; }
         next.manualMode = mode == "manual";
+        String wires = server_.arg("wires");
+        if (wires != "2" && wires != "3" && wires != "4") { error(400, "Выберите 2, 3 или 4 провода"); return; }
+        next.wires = wires.toInt();
         if (!parse("setpoint", 25, 150, next.setpoint) || !parse("kp", 0, 100, next.kp) ||
             !parse("ki", 0, 10, next.ki) || !parse("kd", 0, 1000, next.kd) ||
             !parse("manual", 0, 100, next.manual)) {

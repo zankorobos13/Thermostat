@@ -3,6 +3,7 @@
 #include "AutoTune.h"
 #include "PWM.h"
 #include "WebServer.h"
+#include "SettingsStorage.h"
 
 // Prototype limits only. Set them for the actual heater and installation.
 constexpr uint8_t SENSOR_CS = 4, HEATER_PIN = 5;
@@ -18,7 +19,7 @@ PWM pwm(HEATER_PIN, false);
 ThermostatConfig config;
 ThermostatStatus status;
 uint32_t lastPID = 0, lastLoop = 0;
-bool controlStarted = false, webReady = false;
+bool controlStarted = false, webReady = false, settingsInvalid = false;
 
 void stopHeat() {
     tuner.cancel("Калибровка остановлена");
@@ -54,7 +55,19 @@ const char* applyConfig(const ThermostatConfig& next) {
     if (status.running && config.manualMode != next.manualMode) return "Остановите нагрев перед сменой режима";
     const bool gainsChanged = config.kp != next.kp || config.ki != next.ki || config.kd != next.kd;
     const bool modeChanged = config.manualMode != next.manualMode;
+    const bool wiresChanged = config.wires != next.wires;
+    if (status.running && (wiresChanged || gainsChanged || settingsInvalid)) return "Остановите нагрев перед сохранением PID или схемы датчика";
+    if (wiresChanged || gainsChanged || settingsInvalid) {
+        pwm.off();
+        if (!SettingsStorage::save(next)) return "Ошибка сохранения настроек";
+        settingsInvalid=false;
+    }
     config = next;
+    if (wiresChanged) {
+        stopHeat();
+        if (sensor.begin(config.wires)) sensor.update(millis());
+        checkSafety(millis());
+    }
     pid.configure(config.kp, config.ki, config.kd);
     if (gainsChanged || modeChanged) {
         pid.reset(); controlStarted = false;
@@ -73,6 +86,7 @@ const char* handleCommand(ThermostatCommand cmd, float testPower) {
     if (cmd == ThermostatCommand::Stop) { stopHeat(); return nullptr; }
     checkGap(millis()); checkSafety(millis());
     if (cmd == ThermostatCommand::ResetFault) {
+        if (settingsInvalid) return "Сохраните корректные настройки перед сбросом аварии";
         if (!webReady || !status.sensorOk || status.temperature >= RESET_TEMP) return "Причина аварии не устранена";
         stopHeat(); status.fault = nullptr; return nullptr;
     }
@@ -101,8 +115,16 @@ void updateControl() {
             pwm.setPower(tuner.update(now, status.temperature));
             if (!tuner.active()) {
                 if (tuner.phase == AutoTune::Done) {
-                    config.kp=tuner.kp; config.ki=tuner.ki; config.kd=tuner.kd;
-                    pid.configure(config.kp, config.ki, config.kd);
+                    pwm.off(); status.power=0;
+                    ThermostatConfig next=config;
+                    next.kp=tuner.kp; next.ki=tuner.ki; next.kd=tuner.kd;
+                    if (SettingsStorage::save(next)) {
+                        config=next;
+                        pid.configure(config.kp, config.ki, config.kd);
+                    } else {
+                        tuner.phase=AutoTune::Failed;
+                        tuner.message="Ошибка сохранения PID; прежние коэффициенты сохранены";
+                    }
                 }
                 stopHeat();
             }
@@ -122,10 +144,16 @@ void updateControl() {
 void setup() {
     pwm.begin(100); // Active HIGH; verify switch compatibility before connecting load.
     Serial.begin(74880);
+    LittleFSConfig fsConfig;
+    fsConfig.setAutoFormat(false);
+    LittleFS.setConfig(fsConfig);
+    const bool fsReady=LittleFS.begin();
+    if (!fsReady) trip("Ошибка LittleFS");
+    else if (SettingsStorage::load(config)==SettingsStorage::Invalid) { settingsInvalid=true; trip("Повреждены сохранённые настройки"); }
     pid.configure(config.kp, config.ki, config.kd);
-    if (sensor.begin()) sensor.update(millis());
+    if (sensor.begin(config.wires)) sensor.update(millis());
     checkSafety(millis());
-    webReady = web.begin(AP_NAME, AP_PASSWORD);
+    webReady = fsReady && web.begin(AP_NAME, AP_PASSWORD);
     if (!webReady) trip("Ошибка точки доступа или LittleFS");
     else { Serial.print("Web: http://"); Serial.println(WiFi.softAPIP()); }
     lastLoop = millis();

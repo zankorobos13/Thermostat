@@ -10,8 +10,10 @@ public:
                       float reference = 430.0f, uint32_t intervalMs = 250)
         : device_(cs), nominal_(nominal), reference_(reference), interval_(intervalMs) {}
 
-    bool begin() {
-        initialized_ = device_.begin(MAX31865_2WIRE);
+    bool begin(uint8_t wires = 2) {
+        if (wires != 2 && wires != 3 && wires != 4) return false;
+        initialized_ = device_.begin(wires == 3 ? MAX31865_3WIRE : wires == 4 ? MAX31865_4WIRE : MAX31865_2WIRE);
+        temperature_ = NAN; fault_ = 0;
         if (initialized_) {
             device_.enable50Hz(true);
             device_.setThresholds(0x0000, 0xFFFF);
